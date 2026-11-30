@@ -10,13 +10,13 @@ import pytest
 from backend import video_evidence, video_sampling_probe
 
 
-def _clip(tmp_path, *, hard_cut=True, duration=4):
+def _clip(tmp_path, *, hard_cut=True, duration=4, size="160x90"):
     path = tmp_path / "clip.mp4"
     inputs = [
-        "-f", "lavfi", "-i", f"color=c=red:s=160x90:r=10:d={duration / 2 if hard_cut else duration}",
+        "-f", "lavfi", "-i", f"color=c=red:s={size}:r=10:d={duration / 2 if hard_cut else duration}",
     ]
     if hard_cut:
-        inputs += ["-f", "lavfi", "-i", f"color=c=blue:s=160x90:r=10:d={duration / 2}"]
+        inputs += ["-f", "lavfi", "-i", f"color=c=blue:s={size}:r=10:d={duration / 2}"]
     mapping = (["-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]"]
                if hard_cut else ["-map", "0:v:0"])
     subprocess.run([
@@ -115,6 +115,24 @@ def test_scan_failure_and_decode_failure_are_visible(tmp_path, monkeypatch):
     assert result["coverage"]["scene_scan_error_type"] == "DecodeFailed"
     assert result["coverage"]["failed_requested_ms"] == [2000]
     assert result["coverage"]["frames_read"] == 2
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
+                    reason="FFmpeg system binaries unavailable")
+def test_portrait_clip_scales_longest_edge_within_frame_limit(tmp_path):
+    result = _analyze(_clip(tmp_path, size="90x160"))
+    sampling = result["task_results"][-1]
+    assert sampling["status"] == "supported", sampling
+    assert sampling["coverage"]["scene_scan_complete"] is True
+    assert sampling["coverage"]["frames_read"] == 3
+    assert sampling["coverage"]["failed_requested_ms"] == []
+    assert any("scene_cut" in frame["reasons"] for frame in sampling["evidence"]["frames"])
+    assert all(
+        frame["state"] == "read"
+        and frame["image_size_px"] == [360, 640]
+        and max(frame["image_size_px"]) <= video_sampling_probe.MAX_FRAME_EDGE
+        for frame in sampling["evidence"]["frames"]
+    )
 
 
 def test_sampling_plan_is_bounded_and_combines_nearby_cut():
