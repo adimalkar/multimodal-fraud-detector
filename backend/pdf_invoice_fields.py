@@ -26,9 +26,10 @@ def ocr_lines(page: dict) -> list[dict]:
             (item["bbox_px"][1] + item["bbox_px"][3]) / 2, item["bbox_px"][0])):
         box = word["bbox_px"]
         center = (box[1] + box[3]) / 2
-        tolerance = max(8, (box[3] - box[1]) / 2)
+        half_height = (box[3] - box[1]) / 2
         for row in rows:
             first = row[0]["bbox_px"]
+            tolerance = max(8, half_height, (first[3] - first[1]) / 2)
             if abs(center - (first[1] + first[3]) / 2) <= tolerance:
                 row.append(word)
                 break

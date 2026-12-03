@@ -11,7 +11,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from backend import pdf_evidence
 from backend.pdf_evidence import analyze_pdf_field_evidence
-from backend.pdf_invoice_fields import extract_invoice_fields
+from backend.pdf_invoice_fields import extract_invoice_fields, ocr_lines
 
 
 def _text_pdf(lines):
@@ -171,3 +171,32 @@ def test_field_child_does_not_receive_provider_or_storage_secrets(tmp_path, monk
     assert pdf_evidence._invoice_text_probe(tmp_path / "invoice.pdf", [1])["state"] == "read"
     assert "OPENROUTER_API_KEY" not in observed["env"]
     assert "AWS_SECRET_ACCESS_KEY" not in observed["env"]
+
+
+def test_ocr_lines_groups_mixed_height_words_symmetrically():
+    page = {
+        "page": 1,
+        "words": [
+            {"text": "Invoice", "bbox_px": [80, 20, 200, 44], "confidence": 0.99, "text_capped": False},
+            {"text": "2026", "bbox_px": [210, 20, 290, 44], "confidence": 0.99, "text_capped": False},
+            # Taller label paired with shorter baseline-aligned amount on the same line.
+            {"text": "Subtotal:", "bbox_px": [80, 100, 220, 140], "confidence": 0.99, "text_capped": False},
+            {"text": "$10.00", "bbox_px": [260, 124, 340, 138], "confidence": 0.99, "text_capped": False},
+            # Separate line below must remain distinct.
+            {"text": "Tax:", "bbox_px": [80, 152, 160, 176], "confidence": 0.99, "text_capped": False},
+            {"text": "$2.50", "bbox_px": [260, 152, 340, 176], "confidence": 0.99, "text_capped": False},
+            {"text": "Total:", "bbox_px": [80, 200, 180, 224], "confidence": 0.99, "text_capped": False},
+            {"text": "$12.50", "bbox_px": [260, 200, 350, 224], "confidence": 0.99, "text_capped": False},
+        ],
+    }
+    lines = ocr_lines(page)
+    assert [line["text"] for line in lines] == [
+        "Invoice 2026",
+        "Subtotal: $10.00",
+        "Tax: $2.50",
+        "Total: $12.50",
+    ]
+    result = extract_invoice_fields(lines, complete_coverage=True)
+    assert result["state"] == "checked"
+    assert result["check"] == "match"
+    assert result["fields"]["subtotal"][0]["value"] == "10.00"
