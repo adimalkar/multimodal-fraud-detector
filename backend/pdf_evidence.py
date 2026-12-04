@@ -235,9 +235,11 @@ def analyze_pdf_signature_evidence(path: str, content_type: str, expected_sha256
         ),
         "state": state,
         "finding": (
-            "evidence_present" if state == "checked" and any(
-                item.get("cryptographic_integrity") == "invalid"
-                or item.get("document_policy_ok") is False for item in signatures
+            "evidence_present" if state in {"checked", "partial"} and any(
+                item.get("state") == "checked" and (
+                    item.get("cryptographic_integrity") == "invalid"
+                    or item.get("document_policy_ok") is False
+                ) for item in signatures
             ) else "undetermined"
         ),
         "evidence": signature_result,
