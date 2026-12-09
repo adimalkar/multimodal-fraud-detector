@@ -908,6 +908,14 @@ class BayesianCostSensitiveDecisionEngine:
     and direct chargeback losses.
     """
 
+    _STRICT_POLICY_PRESET: ClassVar[dict[str, float]] = {
+        "churn_on_block_probability": 0.60,
+        "friction_drop_rate": 0.02,
+        "stepup_fraud_block_rate": 0.95,
+        "analyst_catch_rate": 0.98,
+        "analyst_false_reject_rate": 0.02,
+    }
+
     POLICY_PRESETS: ClassVar[dict[str, dict[str, float]]] = {
         "BALANCED": {
             "churn_on_block_probability": 0.80,
@@ -916,13 +924,8 @@ class BayesianCostSensitiveDecisionEngine:
             "analyst_catch_rate": 0.96,
             "analyst_false_reject_rate": 0.01,
         },
-        "CONSERVATIVE": {
-            "churn_on_block_probability": 0.60,
-            "friction_drop_rate": 0.02,
-            "stepup_fraud_block_rate": 0.95,
-            "analyst_catch_rate": 0.98,
-            "analyst_false_reject_rate": 0.02,
-        },
+        "CONSERVATIVE": _STRICT_POLICY_PRESET,
+        "STRICT_FRAUD_CONTROL": _STRICT_POLICY_PRESET,
         "AGGRESSIVE_GROWTH": {
             "churn_on_block_probability": 0.95,
             "friction_drop_rate": 0.07,
@@ -977,9 +980,12 @@ class BayesianCostSensitiveDecisionEngine:
             else self.default_review_cost
         )
 
-        policy = self.POLICY_PRESETS.get(
-            policy_override or self.policy_mode, self.params
+        effective_policy_mode = (
+            policy_override
+            if policy_override and policy_override in self.POLICY_PRESETS
+            else self.policy_mode
         )
+        policy = self.POLICY_PRESETS[effective_policy_mode]
 
         # 1. APPROVE: Loss is incurred only if transaction is fraudulent (chargeback + direct amount)
         loss_fraud = amt + cb_fee
@@ -1021,7 +1027,7 @@ class BayesianCostSensitiveDecisionEngine:
         expected_savings = round(max(0.0, naive_loss - min_loss), 4)
 
         rationale = self._generate_rationale(
-            optimal_action, p, amt, min_loss, expected_losses
+            optimal_action, p, amt, min_loss, expected_losses, policy=policy
         )
 
         return {
@@ -1032,7 +1038,7 @@ class BayesianCostSensitiveDecisionEngine:
             "minimized_expected_loss": round(min_loss, 4),
             "naive_threshold_action": naive_action,
             "expected_savings_vs_naive": expected_savings,
-            "policy_mode": policy_override or self.policy_mode,
+            "policy_mode": effective_policy_mode,
             "decision_rationale": rationale,
         }
 
@@ -1043,7 +1049,9 @@ class BayesianCostSensitiveDecisionEngine:
         amt: float,
         min_loss: float,
         losses: dict[str, float],
+        policy: dict[str, float] | None = None,
     ) -> str:
+        active_policy = policy or self.params
         pct = round(p * 100, 1)
         if action == "APPROVE":
             return (
@@ -1054,7 +1062,7 @@ class BayesianCostSensitiveDecisionEngine:
             return (
                 f"Step-Up Challenge required: at {pct}% fraud risk for ${amt:.2f}, "
                 f"automated step-up authentication minimizes loss (${min_loss:.2f}) "
-                f"by blocking {int(self.params['stepup_fraud_block_rate'] * 100)}% of fraud with low user drop-off."
+                f"by blocking {int(active_policy['stepup_fraud_block_rate'] * 100)}% of fraud with low user drop-off."
             )
         elif action == "MANUAL_REVIEW":
             return (
