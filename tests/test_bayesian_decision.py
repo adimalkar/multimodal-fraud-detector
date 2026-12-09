@@ -106,3 +106,44 @@ def test_bayesian_decision_edge_cases():
     res_one = engine.evaluate_transaction(1.0, 50.0)
     assert res_one["optimal_action"] == "BLOCK_TRANSACTION"
     assert res_one["expected_losses"]["BLOCK_TRANSACTION"] == 0.0
+
+
+def test_bayesian_strict_fraud_control_matches_conservative_preset():
+    balanced = BayesianCostSensitiveDecisionEngine(policy_mode="BALANCED")
+    conservative = BayesianCostSensitiveDecisionEngine(policy_mode="CONSERVATIVE")
+    strict = BayesianCostSensitiveDecisionEngine(policy_mode="STRICT_FRAUD_CONTROL")
+
+    res_bal = balanced.evaluate_transaction(0.40, 120.0)
+    res_cons = conservative.evaluate_transaction(0.40, 120.0)
+    res_strict = strict.evaluate_transaction(0.40, 120.0)
+
+    assert res_strict["policy_mode"] == "STRICT_FRAUD_CONTROL"
+    assert res_strict["expected_losses"] == res_cons["expected_losses"]
+    assert res_strict["expected_losses"]["BLOCK_TRANSACTION"] < res_bal["expected_losses"]["BLOCK_TRANSACTION"]
+    assert "95%" in res_strict["decision_rationale"]
+
+
+def test_bayesian_policy_override_updates_rationale_and_ignores_unknown():
+    engine = BayesianCostSensitiveDecisionEngine(policy_mode="BALANCED")
+
+    res_growth = engine.evaluate_transaction(
+        0.15, 100.0, review_operational_cost=25.0, policy_override="AGGRESSIVE_GROWTH"
+    )
+    assert res_growth["policy_mode"] == "AGGRESSIVE_GROWTH"
+    assert res_growth["optimal_action"] == "STEP_UP_CHALLENGE"
+    assert "88%" in res_growth["decision_rationale"]
+
+    res_strict = engine.evaluate_transaction(
+        0.15, 100.0, review_operational_cost=25.0, policy_override="STRICT_FRAUD_CONTROL"
+    )
+    assert res_strict["policy_mode"] == "STRICT_FRAUD_CONTROL"
+    assert res_strict["optimal_action"] == "STEP_UP_CHALLENGE"
+    assert "95%" in res_strict["decision_rationale"]
+
+    res_unknown = engine.evaluate_transaction(
+        0.15, 100.0, review_operational_cost=25.0, policy_override="UNKNOWN_MODE"
+    )
+    res_default = engine.evaluate_transaction(0.15, 100.0, review_operational_cost=25.0)
+    assert res_unknown["policy_mode"] == "BALANCED"
+    assert res_unknown["expected_losses"] == res_default["expected_losses"]
+    assert "92%" in res_unknown["decision_rationale"]

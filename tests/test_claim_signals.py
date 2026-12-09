@@ -208,3 +208,31 @@ def test_decision_and_population_drift_signals(client):
     assert data["drift"]["drift_level"] == "SIGNIFICANT_DRIFT"
     assert data["drift"]["requires_retraining"] is True
     assert data["drift"]["psi"] >= 0.25
+
+
+def test_decision_policy_modes_produce_distinct_expected_losses(client):
+    payload_base = {
+        "fraud_probability": 0.40,
+        "transaction_amount": 120.0,
+        "review_operational_cost": 25.0,
+    }
+    strict = client.post("/api/claims/signals", json={
+        "decision": {**payload_base, "policy_mode": "STRICT_FRAUD_CONTROL"},
+    }).json()["decision"]
+    balanced = client.post("/api/claims/signals", json={
+        "decision": {**payload_base, "policy_mode": "BALANCED"},
+    }).json()["decision"]
+    growth = client.post("/api/claims/signals", json={
+        "decision": {**payload_base, "policy_mode": "AGGRESSIVE_GROWTH"},
+    }).json()["decision"]
+
+    assert strict["policy_mode"] == "STRICT_FRAUD_CONTROL"
+    assert balanced["policy_mode"] == "BALANCED"
+    assert growth["policy_mode"] == "AGGRESSIVE_GROWTH"
+
+    assert strict["expected_losses"]["BLOCK_TRANSACTION"] < balanced["expected_losses"]["BLOCK_TRANSACTION"]
+    assert balanced["expected_losses"]["BLOCK_TRANSACTION"] < growth["expected_losses"]["BLOCK_TRANSACTION"]
+    assert strict["expected_losses"]["STEP_UP_CHALLENGE"] < balanced["expected_losses"]["STEP_UP_CHALLENGE"]
+    assert "95%" in strict["decision_rationale"]
+    assert "92%" in balanced["decision_rationale"]
+    assert "88%" in growth["decision_rationale"]
