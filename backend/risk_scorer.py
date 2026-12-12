@@ -1904,11 +1904,15 @@ class ForensicEventTimelineAligner:
         delta_phi = math.radians(lat2 - lat1)
         delta_lambda = math.radians(lon2 - lon1)
 
-        a = (
-            math.sin(delta_phi / 2.0) ** 2
-            + math.cos(phi1) * math.cos(phi2) * math.sin(delta_lambda / 2.0) ** 2
+        a = min(
+            1.0,
+            max(
+                0.0,
+                math.sin(delta_phi / 2.0) ** 2
+                + math.cos(phi1) * math.cos(phi2) * math.sin(delta_lambda / 2.0) ** 2,
+            ),
         )
-        c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
+        c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
         return ForensicEventTimelineAligner.EARTH_RADIUS_KM * c
 
     def align_and_evaluate(
@@ -1983,28 +1987,39 @@ class ForensicEventTimelineAligner:
         for i in range(len(gps_events) - 1):
             e1 = gps_events[i]
             e2 = gps_events[i + 1]
-            time_diff_hours = (e2["epoch"] - e1["epoch"]) / 3600.0
+            dist_km = self.calculate_haversine_distance(
+                e1["gps"][0], e1["gps"][1], e2["gps"][0], e2["gps"][1]
+            )
+            if dist_km <= 20.0:
+                continue
 
-            if time_diff_hours > 0:
-                dist_km = self.calculate_haversine_distance(
-                    e1["gps"][0], e1["gps"][1], e2["gps"][0], e2["gps"][1]
+            time_diff_hours = (e2["epoch"] - e1["epoch"]) / 3600.0
+            speed_kmh = dist_km / time_diff_hours if time_diff_hours > 0 else math.inf
+            if not math.isfinite(speed_kmh):
+                flag = (
+                    f"IMPOSSIBLE_TRANSIT_VELOCITY (concurrent events between "
+                    f"{e1.get('event_id')} and {e2.get('event_id')}, distance={round(dist_km, 1)}km in 0.0m)"
                 )
-                speed_kmh = dist_km / time_diff_hours
-                if speed_kmh > self.max_transit_speed_kmh and dist_km > 20.0:
-                    flag = (
-                        f"IMPOSSIBLE_TRANSIT_VELOCITY ({round(speed_kmh, 1)} km/h between "
-                        f"{e1.get('event_id')} and {e2.get('event_id')}, distance={round(dist_km, 1)}km in {round(time_diff_hours * 60, 1)}m)"
-                    )
-                    flags.append(flag)
-                    anomalies.append(
-                        {
-                            "event_id": e2.get("event_id"),
-                            "type": "IMPOSSIBLE_TRANSIT_VELOCITY",
-                            "severity": 0.85,
-                            "description": flag,
-                            "speed_kmh": round(speed_kmh, 2),
-                        }
-                    )
+                reported_speed = None
+            elif speed_kmh > self.max_transit_speed_kmh:
+                flag = (
+                    f"IMPOSSIBLE_TRANSIT_VELOCITY ({round(speed_kmh, 1)} km/h between "
+                    f"{e1.get('event_id')} and {e2.get('event_id')}, distance={round(dist_km, 1)}km in {round(time_diff_hours * 60, 1)}m)"
+                )
+                reported_speed = round(speed_kmh, 2)
+            else:
+                continue
+
+            flags.append(flag)
+            anomalies.append(
+                {
+                    "event_id": e2.get("event_id"),
+                    "type": "IMPOSSIBLE_TRANSIT_VELOCITY",
+                    "severity": 0.85,
+                    "description": flag,
+                    "speed_kmh": reported_speed,
+                }
+            )
 
         if not anomalies:
             timeline_risk_score = 0.0

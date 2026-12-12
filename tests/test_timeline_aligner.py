@@ -127,3 +127,77 @@ def test_post_filing_evidence_fabrication():
     )
 
     assert any("POST_FILING_EVIDENCE_FABRICATION" in f for f in result["flags"])
+
+
+def test_concurrent_distant_gps_events_flag_impossible_transit():
+    aligner = ForensicEventTimelineAligner()
+    incident_time = "2026-11-15T14:00:00Z"
+    events = [
+        {
+            "event_id": "doc_nyc",
+            "event_type": "PHOTO",
+            "timestamp": "2026-11-15T15:00:00Z",
+            "gps": (40.7128, -74.0060),
+        },
+        {
+            "event_id": "doc_miami",
+            "event_type": "PHOTO",
+            "timestamp": "2026-11-15T15:00:00Z",
+            "gps": (25.7617, -80.1918),
+        },
+    ]
+
+    result = aligner.align_and_evaluate(
+        incident_time=incident_time, evidence_events=events
+    )
+
+    assert result["total_anomalies"] == 1
+    assert result["severity_tier"] == "CRITICAL_FRAUD"
+    assert result["timeline_risk_score"] >= 0.85
+    assert any("IMPOSSIBLE_TRANSIT_VELOCITY" in f for f in result["flags"])
+    assert result["anomalies"][0]["type"] == "IMPOSSIBLE_TRANSIT_VELOCITY"
+    assert result["anomalies"][0]["speed_kmh"] is None
+
+
+def test_concurrent_nearby_gps_events_are_allowed():
+    aligner = ForensicEventTimelineAligner()
+    incident_time = "2026-11-15T14:00:00Z"
+    events = [
+        {
+            "event_id": "doc_1",
+            "event_type": "PHOTO",
+            "timestamp": "2026-11-15T15:00:00Z",
+            "gps": (40.7128, -74.0060),
+        },
+        {
+            "event_id": "doc_2",
+            "event_type": "PHOTO",
+            "timestamp": "2026-11-15T15:00:00Z",
+            "gps": (40.7228, -74.0160),
+        },
+    ]
+
+    result = aligner.align_and_evaluate(
+        incident_time=incident_time, evidence_events=events
+    )
+
+    assert result["total_anomalies"] == 0
+    assert result["timeline_risk_score"] == 0.0
+    assert result["decision"] == "VALID_TIMELINE"
+
+
+def test_antipodal_haversine_does_not_raise_math_domain_error():
+    aligner = ForensicEventTimelineAligner()
+    # (0.08, 0.0) -> (-0.08, 180.0) produces a > 1.0 in IEEE-754 before clamping
+    dist = aligner.calculate_haversine_distance(0.08, 0.0, -0.08, 180.0)
+    assert 20000.0 < dist < 20030.0
+
+    result = aligner.align_and_evaluate(
+        incident_time=0.0,
+        evidence_events=[
+            {"event_id": "p1", "event_type": "PHOTO", "timestamp": 0.0, "gps": (0.08, 0.0)},
+            {"event_id": "p2", "event_type": "PHOTO", "timestamp": 1e-310, "gps": (-0.08, 180.0)},
+        ],
+    )
+    assert result["total_anomalies"] == 1
+    assert result["anomalies"][0]["speed_kmh"] is None
