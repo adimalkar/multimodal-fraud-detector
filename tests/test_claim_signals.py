@@ -236,3 +236,21 @@ def test_decision_policy_modes_produce_distinct_expected_losses(client):
     assert "95%" in strict["decision_rationale"]
     assert "92%" in balanced["decision_rationale"]
     assert "88%" in growth["decision_rationale"]
+
+
+def test_timeline_handles_concurrent_and_antipodal_gps_events(client):
+    response = client.post("/api/claims/signals", json={
+        "timeline": {
+            "incident_time": BASE_TS,
+            "evidence_events": [
+                {"event_id": "p1", "event_type": "PHOTO", "timestamp": BASE_TS, "lat": 0.08, "lon": 0.0},
+                {"event_id": "p2", "event_type": "PHOTO", "timestamp": BASE_TS, "lat": -0.08, "lon": 180.0},
+            ],
+        },
+    })
+    assert response.status_code == 200
+    timeline = response.json()["timeline"]
+    assert timeline["total_anomalies"] == 1
+    assert timeline["severity_tier"] == "CRITICAL_FRAUD"
+    assert any("IMPOSSIBLE_TRANSIT_VELOCITY" in flag for flag in timeline["flags"])
+    assert timeline["anomalies"][0]["speed_kmh"] is None
