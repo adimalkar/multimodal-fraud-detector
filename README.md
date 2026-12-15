@@ -105,7 +105,7 @@ python -m ruff check . --select=E9,F63,F7,F82
 
 ## Sign-in
 
-The landing page is public. The workspace (`/analyze`, `/analytics`, `/signals`) needs a Google or GitHub sign-in through Auth.js. After sign-in, the frontend's `/api/engine-token` route signs a 10-minute HS256 token with `WEB_AUTH_SECRET`, and the browser sends it to the engine. With the same secret set on the engine:
+The landing page is public. The workspace (`/analyze`, `/analytics`, `/signals`) needs a GitHub sign-in through Auth.js. Google sign-in is also wired in and appears once `AUTH_GOOGLE_ID` and `AUTH_GOOGLE_SECRET` are set. After sign-in, the frontend's `/api/engine-token` route signs a 10-minute HS256 token with `WEB_AUTH_SECRET`, and the browser sends it to the engine. With the same secret set on the engine:
 
 - screening, job, batch, history and claim-signal routes return 401 without a valid token; `/api/health` and `/api/ready` stay public;
 - each account sees only its own jobs, batches and history, so rows saved before sign-in was switched on are no longer listed;

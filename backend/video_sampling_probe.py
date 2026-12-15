@@ -19,6 +19,7 @@ MAX_DURATION_SECONDS = 20
 MAX_SOURCE_EDGE = 1920
 MAX_SOURCE_FPS = 60
 SCAN_FPS = 6
+SCAN_MAX_EDGE = 320
 SCENE_THRESHOLD = 0.3
 MAX_SCENE_EVENTS = 100
 MAX_SCENE_SAMPLES = 3
@@ -80,12 +81,17 @@ def _times(stderr: bytes, duration_ms: int) -> list[int]:
     return times
 
 
+def _max_edge_scale(max_edge: int) -> str:
+    """Scale so the longest edge equals max_edge while keeping even dimensions."""
+    return f"scale=if(gte(iw\\,ih)\\,{max_edge}\\,-2):if(gte(iw\\,ih)\\,-2\\,{max_edge})"
+
+
 def _scene_scan(path: Path, demuxer: str, duration_ms: int) -> tuple[list[int], bool, str | None]:
     command = _base() + [
         "-t", f"{duration_ms / 1000 + 0.25:.3f}", "-f", demuxer,
         "-threads:v", "1", "-i", str(path),
         "-map", "0:v:0", "-an", "-sn", "-dn",
-        "-vf", f"fps={SCAN_FPS},scale=320:-2,select=gt(scene\\,{SCENE_THRESHOLD}),showinfo",
+        "-vf", f"fps={SCAN_FPS},{_max_edge_scale(SCAN_MAX_EDGE)},select=gt(scene\\,{SCENE_THRESHOLD}),showinfo",
         "-fps_mode", "vfr", "-f", "null", "-",
     ]
     try:
@@ -139,7 +145,7 @@ def _frame(path: Path, demuxer: str, request: dict, directory: Path,
         "-copyts", "-ss", f"{request['requested_ms'] / 1000:.3f}",
         "-t", "1.000", "-f", demuxer, "-threads:v", "1", "-i", str(path),
         "-map", "0:v:0", "-an", "-sn", "-dn", "-frames:v", "1",
-        "-vf", f"showinfo,scale={MAX_FRAME_EDGE}:-2", "-fps_mode", "vfr",
+        "-vf", f"showinfo,{_max_edge_scale(MAX_FRAME_EDGE)}", "-fps_mode", "vfr",
         "-threads:v", "1", "-f", "image2", "-update", "1",
         "-vcodec", "png", "-y", str(target),
     ]

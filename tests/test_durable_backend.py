@@ -14,7 +14,7 @@ from pypdf import PdfWriter
 
 from backend import app as app_module
 from backend import db_service
-from backend.durable_jobs import DurableJobStore, QueueUnavailable
+from backend.durable_jobs import DurableJobStore, QueueUnavailable, QuotaExceeded
 from backend.durable_worker import (
     build_components,
     delete_private_job,
@@ -691,3 +691,92 @@ def test_pdf_field_version_uses_v4_queue_and_abstains_without_invoice(client, mo
     assert completed["result"]["task_results"][2]["finding"] == "undetermined"
     assert completed["result"]["model_usage"] == {"cost": 0.0, "calls": 0}
     assert store.get(job_id, "tenant-a")["billing_started"] == 0
+
+
+def test_daily_budget_quota_avoids_float_drift_for_single_and_batch_jobs(tmp_path):
+    store = DurableJobStore(sqlite_path=str(tmp_path / "jobs.db"))
+    store.initialize()
+
+    def item(index: int) -> dict:
+        return {
+            "filename": f"{index}.jpg",
+            "media_type": "Image",
+            "content_type": "image/jpeg",
+            "artifact_key": "evidence/" + f"{index:032x}" + ".jpg",
+            "artifact_sha256": f"{index:064x}",
+        }
+
+    # Three $0.10 jobs must fit in a $0.30 budget without IEEE-754 drift (0.2 + 0.1 > 0.3).
+    for index in range(3):
+        _, created = store.create(
+            "tenant-seq",
+            [item(index)],
+            idempotency_key=None,
+            request_fingerprint=f"seq-{index}",
+            max_daily_jobs=20,
+            max_daily_reserved_usd=0.30,
+            reserve_per_job_usd=0.10,
+        )
+        assert created is True
+
+    with pytest.raises(QuotaExceeded, match="budget limit"):
+        store.create(
+            "tenant-seq",
+            [item(3)],
+            idempotency_key=None,
+            request_fingerprint="seq-3",
+            max_daily_jobs=20,
+            max_daily_reserved_usd=0.30,
+            reserve_per_job_usd=0.10,
+        )
+
+    # A 3-item batch at $0.10 each must also fit in a $0.30 budget (3 * 0.1 > 0.3 in float).
+    _, batch_created = store.create(
+        "tenant-batch",
+        [item(10), item(11), item(12)],
+        idempotency_key=None,
+        request_fingerprint="batch-exact",
+        max_daily_jobs=20,
+        max_daily_reserved_usd=0.30,
+        reserve_per_job_usd=0.10,
+    )
+    assert batch_created is True
+
+    # Completed jobs with actual_cost_usd sums (0.1 + 0.2 = 0.30000000000000004) must stay exact.
+    actual_store = DurableJobStore(sqlite_path=str(tmp_path / "actual.db"))
+    actual_store.initialize()
+    for index, actual_cost in enumerate((0.10, 0.20)):
+        job, _ = actual_store.create(
+            "tenant-actual",
+            [item(20 + index)],
+            idempotency_key=None,
+            request_fingerprint=f"actual-{index}",
+            max_daily_jobs=20,
+            max_daily_reserved_usd=0.40,
+            reserve_per_job_usd=0.10,
+        )
+        claimed = actual_store.claim()
+        assert claimed["id"] == job["id"]
+        actual_store.complete(job["id"], claimed["lease_token"], {"model_usage": {"cost": actual_cost}})
+
+    _, fourth_created = actual_store.create(
+        "tenant-actual",
+        [item(22)],
+        idempotency_key=None,
+        request_fingerprint="actual-2",
+        max_daily_jobs=20,
+        max_daily_reserved_usd=0.40,
+        reserve_per_job_usd=0.10,
+    )
+    assert fourth_created is True
+
+    with pytest.raises(QuotaExceeded, match="budget limit"):
+        actual_store.create(
+            "tenant-actual",
+            [item(23)],
+            idempotency_key=None,
+            request_fingerprint="actual-3",
+            max_daily_jobs=20,
+            max_daily_reserved_usd=0.40,
+            reserve_per_job_usd=0.10,
+        )

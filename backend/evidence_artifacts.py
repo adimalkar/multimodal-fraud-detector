@@ -12,26 +12,20 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from backend import storage
-from backend.guardrails import MAX_FILE_SIZE_BYTES
+from backend.guardrails import (
+    HEADER_BYTES_TO_INSPECT,
+    MAX_FILE_SIZE_BYTES,
+    MIN_IDENTIFIABLE_BYTES,
+    validate_file_magic_bytes,
+)
 
 
 def _matches_signature(filename: str, head: bytes) -> bool:
-    ext = filename.rsplit(".", 1)[-1].lower()
-    if ext in {"jpg", "jpeg"}:
-        return head.startswith(b"\xff\xd8\xff")
-    if ext == "png":
-        return head.startswith(b"\x89PNG\r\n\x1a\n")
-    if ext == "webp":
-        return head.startswith(b"RIFF") and head[8:12] == b"WEBP"
-    if ext == "pdf":
-        return head.startswith(b"%PDF-")
-    if ext in {"mp4", "mov"}:
-        return head[4:8] == b"ftyp"
-    if ext == "avi":
-        return head.startswith(b"RIFF") and head[8:12] == b"AVI "
-    if ext in {"mkv", "webm"}:
-        return head.startswith(b"\x1a\x45\xdf\xa3")
-    return False
+    suffix = Path(filename).suffix.lower()
+    if not suffix or len(head) < MIN_IDENTIFIABLE_BYTES:
+        return False
+    valid, _ = validate_file_magic_bytes(head, suffix.lstrip("."))
+    return valid
 
 
 class EvidenceArtifactStore:
@@ -60,8 +54,8 @@ class EvidenceArtifactStore:
                     total += len(chunk)
                     if total > MAX_FILE_SIZE_BYTES:
                         raise HTTPException(status_code=413, detail="Evidence exceeds file size limit")
-                    if len(head) < 16:
-                        head += chunk[:16 - len(head)]
+                    if len(head) < HEADER_BYTES_TO_INSPECT:
+                        head += chunk[:HEADER_BYTES_TO_INSPECT - len(head)]
                     digest.update(chunk)
                     output.write(chunk)
             except Exception:

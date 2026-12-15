@@ -46,7 +46,7 @@ const SignInPage = async ({ searchParams }: { searchParams: Record<string, strin
 							<SignInButtons providers={signInProviders} callbackUrl={callbackUrl} />
 						) : (
 							<Notice tone="warn" title="Sign-in isn't set up yet">
-								Add Google or GitHub OAuth keys to this deployment. The README lists them.
+								Add AUTH_GITHUB_ID and AUTH_GITHUB_SECRET to this deployment. The README explains how.
 							</Notice>
 						)}
 					</div>

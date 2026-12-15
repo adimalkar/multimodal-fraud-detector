@@ -172,3 +172,76 @@ def test_malformed_pdf_skips_signature_validation(tmp_path, monkeypatch):
     assert result["task_results"][0]["status"] == "error"
     assert result["task_results"][1]["state"] == "not_checked"
     assert result["classification"] == "Unknown"
+
+
+@pytest.mark.parametrize(
+    ("checked_sig", "expected_finding"),
+    [
+        (
+            {
+                "index": 1,
+                "state": "checked",
+                "cryptographic_integrity": "invalid",
+                "trust": "not_configured",
+                "coverage": "ENTIRE_FILE",
+                "post_signature_updates": False,
+                "modification_level": "NONE",
+                "document_policy_ok": True,
+            },
+            "evidence_present",
+        ),
+        (
+            {
+                "index": 1,
+                "state": "checked",
+                "cryptographic_integrity": "valid",
+                "trust": "not_configured",
+                "coverage": "ENTIRE_REVISION",
+                "post_signature_updates": True,
+                "modification_level": "OTHER",
+                "document_policy_ok": False,
+            },
+            "evidence_present",
+        ),
+        (
+            {
+                "index": 1,
+                "state": "checked",
+                "cryptographic_integrity": "valid",
+                "trust": "not_configured",
+                "coverage": "ENTIRE_FILE",
+                "post_signature_updates": False,
+                "modification_level": "NONE",
+                "document_policy_ok": True,
+            },
+            "undetermined",
+        ),
+    ],
+)
+def test_partial_signature_validation_preserves_observed_findings(
+    tmp_path, monkeypatch, signed_pdf, checked_sig, expected_finding
+):
+    data, _ = signed_pdf
+    monkeypatch.setattr(
+        pdf_evidence,
+        "_signature_probe",
+        lambda _path: {
+            "state": "partial",
+            "signature_count": 2,
+            "signatures": [
+                checked_sig,
+                {"index": 2, "state": "verification_error", "error_type": "ValueError"},
+            ],
+            "trust_roots_configured": False,
+            "trust_bundle_sha256": None,
+        },
+    )
+    result = _analyze(tmp_path, data, monkeypatch)
+    integrity = result["task_results"][1]
+    assert integrity["state"] == "partial"
+    assert integrity["status"] == "inconclusive"
+    assert integrity["finding"] == expected_finding
+    assert integrity["coverage"]["signatures_checked"] == 1
+    assert integrity["coverage"]["signature_validation_run"] is True
+    assert integrity["coverage"]["revision_validation_run"] is False
+    assert result["decision"] == "manual_review"

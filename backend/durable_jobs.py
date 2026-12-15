@@ -8,6 +8,7 @@ import os
 import sqlite3
 import time
 import uuid
+from decimal import Decimal
 from pathlib import Path
 
 from backend.image_evidence import IMAGE_PIPELINE_VERSION
@@ -222,15 +223,21 @@ class DurableJobStore:
                     conn.commit()
                     return existing, False
             since = now - 86400
-            usage = self._row(self._execute(conn, """
-                SELECT COUNT(*) AS jobs,
-                       COALESCE(SUM(COALESCE(actual_cost_usd, reserved_cost_usd)), 0) AS cost
+            usage_rows = self._execute(conn, """
+                SELECT COALESCE(actual_cost_usd, reserved_cost_usd) AS cost
                 FROM durable_usage
                 WHERE owner_id=? AND created_at>=?
-            """, (owner_id, since)))
-            if usage["jobs"] + len(items) > max_daily_jobs:
+            """, (owner_id, since)).fetchall()
+            if len(usage_rows) + len(items) > max_daily_jobs:
                 raise QuotaExceeded("Daily analysis count limit reached")
-            if float(usage["cost"]) + len(items) * reserve_per_job_usd > max_daily_reserved_usd:
+            # Sum with Decimal instead of SQL/Python floats so exact decimal budgets
+            # like 3 * $0.10 <= $0.30 are not rejected by binary float drift.
+            spent_usd = sum(
+                (Decimal(str(row["cost"])) for row in usage_rows if row["cost"] is not None),
+                Decimal("0"),
+            )
+            projected_usd = spent_usd + Decimal(len(items)) * Decimal(str(reserve_per_job_usd))
+            if projected_usd > Decimal(str(max_daily_reserved_usd)):
                 raise QuotaExceeded("Daily analysis budget limit reached")
             parent_id = str(uuid.uuid4()) if len(items) > 1 else None
             if parent_id:
