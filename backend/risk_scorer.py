@@ -332,8 +332,8 @@ class EntityCollusionDetector:
         self.high_risk_threshold = high_risk_threshold
         # entity_id -> {"base_risk": float, "attributes": dict[str, str]}
         self.entities: dict[str, dict[str, Any]] = {}
-        # attribute_key:value -> set of entity_ids
-        self.attribute_index: dict[str, set[str]] = {}
+        # (attribute_key, attribute_value) -> set of entity_ids
+        self.attribute_index: dict[tuple[str, str], set[str]] = {}
 
     def register_entity(
         self,
@@ -344,6 +344,16 @@ class EntityCollusionDetector:
         """
         Registers an entity with its associated identifiers (e.g. ip, device_hash, ssn_hash, bank_id).
         """
+        previous = self.entities.get(entity_id)
+        if previous is not None:
+            for k, v in previous["attributes"].items():
+                old_key = (k, v)
+                members = self.attribute_index.get(old_key)
+                if members is not None:
+                    members.discard(entity_id)
+                    if not members:
+                        del self.attribute_index[old_key]
+
         self.entities[entity_id] = {
             "base_risk": min(1.0, max(0.0, float(base_risk))),
             "attributes": {
@@ -353,7 +363,7 @@ class EntityCollusionDetector:
             },
         }
         for k, v in self.entities[entity_id]["attributes"].items():
-            attr_key = f"{k}:{v}"
+            attr_key = (k, v)
             if attr_key not in self.attribute_index:
                 self.attribute_index[attr_key] = set()
             self.attribute_index[attr_key].add(entity_id)
@@ -369,12 +379,12 @@ class EntityCollusionDetector:
         neighbors: set[str] = set()
         shared_attrs: set[str] = set()
         for k, v in self.entities[entity_id]["attributes"].items():
-            attr_key = f"{k}:{v}"
+            attr_key = (k, v)
             connected = self.attribute_index.get(attr_key, set())
             for neighbor in connected:
                 if neighbor != entity_id:
                     neighbors.add(neighbor)
-                    shared_attrs.add(attr_key)
+                    shared_attrs.add(f"{k}:{v}")
 
         return neighbors, sorted(shared_attrs)
 
@@ -413,9 +423,9 @@ class EntityCollusionDetector:
                 all_shared_attrs: set[str] = set()
                 for e in component:
                     for k, v in self.entities[e]["attributes"].items():
-                        attr_key = f"{k}:{v}"
+                        attr_key = (k, v)
                         if len(self.attribute_index.get(attr_key, set())) > 1:
-                            all_shared_attrs.add(attr_key)
+                            all_shared_attrs.add(f"{k}:{v}")
 
                 is_syndicate = (
                     max_risk >= self.high_risk_threshold
