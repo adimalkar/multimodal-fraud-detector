@@ -1177,7 +1177,13 @@ class PerceptualHashCollisionDetector:
         elif duplicate_detected:
             severity = "HIGH_RISK"
             sim_pct = round((1.0 - (min_cross_dist / 64.0)) * 100, 1)
-            risk_score = min(0.85, 0.50 + ((10 - min_cross_dist) * 0.035))
+            distance_span = max(
+                1, self.max_collision_hamming_distance - self.exact_match_threshold
+            )
+            proximity = (
+                self.max_collision_hamming_distance - min_cross_dist
+            ) / distance_span
+            risk_score = min(0.85, max(0.50, 0.50 + proximity * 0.35))
             flag = f"NEAR_DUPLICATE_IMAGE_COLLISION ({sim_pct}% perceptual similarity, dist={min_cross_dist})"
         elif same_entity_duplicate:
             severity = "SUSPICIOUS"
@@ -1298,7 +1304,7 @@ class RiskPopulationDriftMonitor:
         if not reference_scores or not current_scores:
             raise ValueError("Both reference and current populations must be non-empty")
 
-        bins_count = num_bins or self.default_bins
+        bins_count = self.default_bins if num_bins is None else num_bins
         if bins_count < 2:
             raise ValueError("Number of bins must be at least 2")
 

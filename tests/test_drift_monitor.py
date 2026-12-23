@@ -68,6 +68,15 @@ def test_drift_monitor_input_validation():
     with pytest.raises(ValueError, match="at least 2"):
         RiskPopulationDriftMonitor(default_bins=1)
 
+    with pytest.raises(ValueError, match="at least 2"):
+        monitor.compute_psi([0.1, 0.2], [0.3, 0.4], num_bins=0)
+
+    with pytest.raises(ValueError, match="at least 2"):
+        monitor.compute_psi([0.1, 0.2], [0.3, 0.4], num_bins=1)
+
+    with pytest.raises(ValueError, match="at least 2"):
+        monitor.evaluate_drift([0.1, 0.2], [0.3, 0.4], num_bins=0)
+
     with pytest.raises(ValueError, match="non-empty"):
         monitor.compute_psi([], [0.5])
 
