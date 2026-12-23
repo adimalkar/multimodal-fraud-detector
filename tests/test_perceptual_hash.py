@@ -97,3 +97,38 @@ def test_collision_ranking_order():
     assert res["top_collisions"][0]["hamming_distance"] == 2
     assert res["top_collisions"][1]["matched_entity_id"] == "user_far"
     assert res["top_collisions"][1]["hamming_distance"] == 8
+
+
+def test_near_duplicate_score_scales_with_configured_threshold():
+    detector = PerceptualHashCollisionDetector(
+        max_collision_hamming_distance=30, exact_match_threshold=2
+    )
+    base_hash = 0x0000000000000000
+    detector.register_and_scan("user_base", "img_base", base_hash)
+
+    # Distance 25 is inside [3, 30]; previously produced a negative score (-0.025).
+    dist_25_hash = (1 << 25) - 1
+    res_25 = detector.register_and_scan("user_25", "img_25", dist_25_hash)
+    assert res_25["severity_tier"] == "HIGH_RISK"
+    assert res_25["nearest_collision_distance"] == 25
+    assert 0.50 < res_25["duplicate_risk_score"] < 0.85
+
+    # Distance 30 (exact configured boundary) scores cleanly at the 0.50 floor.
+    detector_boundary = PerceptualHashCollisionDetector(
+        max_collision_hamming_distance=30, exact_match_threshold=2
+    )
+    detector_boundary.register_and_scan("user_base", "img_base", base_hash)
+    dist_30_hash = (1 << 30) - 1
+    res_30 = detector_boundary.register_and_scan("user_30", "img_30", dist_30_hash)
+    assert res_30["severity_tier"] == "HIGH_RISK"
+    assert res_30["duplicate_risk_score"] == 0.50
+
+    # Closer match within the same configured range scores strictly higher.
+    detector_near = PerceptualHashCollisionDetector(
+        max_collision_hamming_distance=30, exact_match_threshold=2
+    )
+    detector_near.register_and_scan("user_base", "img_base", base_hash)
+    dist_15_hash = (1 << 15) - 1
+    res_15 = detector_near.register_and_scan("user_15", "img_15", dist_15_hash)
+    assert res_15["duplicate_risk_score"] > res_25["duplicate_risk_score"]
+    assert res_15["duplicate_risk_score"] <= 0.85
