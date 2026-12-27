@@ -158,3 +158,77 @@ def test_history_bounding():
             timestamp=float(i * 10),
         )
     assert len(detector.location_history[user]) <= 20
+
+
+def test_out_of_order_event_preserves_chronology_and_detects_travel():
+    detector = DeviceGeoAnomalyDetector(max_plausible_speed_kmh=900.0)
+    # Event 1: NYC at t=1000
+    detector.record_and_evaluate(
+        user_id="user_ooo",
+        lat=40.7128,
+        lon=-74.0060,
+        timestamp=1000.0,
+    )
+    # Event 2 (late/out-of-order): London at t=0 — impossible to reach NYC in 1000s
+    late = detector.record_and_evaluate(
+        user_id="user_ooo",
+        lat=51.5074,
+        lon=-0.1278,
+        timestamp=0.0,
+    )
+    assert late["impossible_travel_detected"] is True
+    assert late["time_delta_seconds"] == 1000.0
+    assert detector.location_history["user_ooo"][-1]["timestamp"] == 1000.0
+
+    # Event 3: London at t=1005 (5s after NYC at t=1000) must NOT compare against stale t=0 London
+    follow_up = detector.record_and_evaluate(
+        user_id="user_ooo",
+        lat=51.5074,
+        lon=-0.1278,
+        timestamp=1005.0,
+    )
+    assert follow_up["impossible_travel_detected"] is True
+    assert follow_up["time_delta_seconds"] == 5.0
+    assert follow_up["severity_tier"] == "CRITICAL_FRAUD"
+    assert [r["timestamp"] for r in detector.location_history["user_ooo"]] == [
+        0.0,
+        1000.0,
+        1005.0,
+    ]
+
+
+def test_out_of_order_insertion_checks_both_adjacent_legs():
+    detector = DeviceGeoAnomalyDetector(max_plausible_speed_kmh=900.0)
+    # NYC at t=0 and NYC at t=1000 (plausible stay)
+    detector.record_and_evaluate(
+        user_id="user_mid", lat=40.7128, lon=-74.0060, timestamp=0.0
+    )
+    detector.record_and_evaluate(
+        user_id="user_mid", lat=40.7128, lon=-74.0060, timestamp=1000.0
+    )
+    # Late event inserted in between: London at t=500 -> both legs impossible
+    mid = detector.record_and_evaluate(
+        user_id="user_mid", lat=51.5074, lon=-0.1278, timestamp=500.0
+    )
+    assert mid["impossible_travel_detected"] is True
+    assert len(mid["anomaly_flags"]) == 2
+    assert [r["timestamp"] for r in detector.location_history["user_mid"]] == [
+        0.0,
+        500.0,
+        1000.0,
+    ]
+
+
+def test_out_of_order_older_event_does_not_evict_newest_when_capped():
+    detector = DeviceGeoAnomalyDetector()
+    user = "user_cap_ooo"
+    for i in range(1, 21):
+        detector.record_and_evaluate(
+            user_id=user, lat=40.0, lon=-74.0, timestamp=float(i * 100)
+        )
+    # Arriving event older than the entire 20-item history
+    detector.record_and_evaluate(user_id=user, lat=40.0, lon=-74.0, timestamp=0.0)
+    timestamps = [r["timestamp"] for r in detector.location_history[user]]
+    assert len(timestamps) == 20
+    assert timestamps[0] == 100.0
+    assert timestamps[-1] == 2000.0
