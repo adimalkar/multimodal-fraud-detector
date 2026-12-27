@@ -550,6 +550,49 @@ class DeviceGeoAnomalyDetector:
         c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
         return DeviceGeoAnomalyDetector.EARTH_RADIUS_KM * c
 
+    def _evaluate_travel_leg(
+        self, origin: dict[str, Any], dest: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Evaluates travel plausibility between two chronologically ordered records."""
+        time_delta_seconds = dest["timestamp"] - origin["timestamp"]
+        distance_km = self.haversine_distance(
+            origin["lat"], origin["lon"], dest["lat"], dest["lon"]
+        )
+        calculated_speed_kmh = 0.0
+        impossible_travel = False
+        flag: str | None = None
+        risk_score = 0.0
+
+        hours = time_delta_seconds / 3600.0
+        if hours < 0.001:  # Sub-3.6 seconds
+            if distance_km > 5.0:
+                calculated_speed_kmh = round(distance_km / 0.001, 1)
+                impossible_travel = True
+                flag = (
+                    f"IMPOSSIBLE_CONCURRENT_TRAVEL ({round(distance_km, 1)}km "
+                    f"in {round(time_delta_seconds, 1)}s)"
+                )
+                risk_score = 0.95
+        else:
+            calculated_speed_kmh = round(distance_km / hours, 1)
+            if calculated_speed_kmh > self.max_plausible_speed_kmh:
+                impossible_travel = True
+                flag = (
+                    f"IMPOSSIBLE_TRAVEL_SPEED ({calculated_speed_kmh} km/h > "
+                    f"{self.max_plausible_speed_kmh} km/h)"
+                )
+                excess_ratio = calculated_speed_kmh / self.max_plausible_speed_kmh
+                risk_score = round(min(0.90, 0.50 + (excess_ratio - 1.0) * 0.15), 3)
+
+        return {
+            "distance_km": distance_km,
+            "time_delta_seconds": time_delta_seconds,
+            "calculated_speed_kmh": calculated_speed_kmh,
+            "impossible_travel": impossible_travel,
+            "flag": flag,
+            "risk_score": risk_score,
+        }
+
     def record_and_evaluate(
         self,
         user_id: str,
@@ -571,50 +614,38 @@ class DeviceGeoAnomalyDetector:
         time_delta_seconds = 0.0
         risk_components: list[float] = [0.0]
 
-        # 1. Geolocation and Impossible Travel Check
-        if self.location_history.get(user_id):
-            last_record = self.location_history[user_id][-1]
-            time_delta_seconds = now - last_record["timestamp"]
+        # 1. Geolocation and Impossible Travel Check (chronological insertion)
+        history = self.location_history.setdefault(user_id, [])
+        new_record = {
+            "lat": lat,
+            "lon": lon,
+            "timestamp": now,
+        }
+        insert_idx = bisect.bisect_right([r["timestamp"] for r in history], now)
+        legs: list[dict[str, Any]] = []
+        if insert_idx > 0:
+            legs.append(self._evaluate_travel_leg(history[insert_idx - 1], new_record))
+        if insert_idx < len(history):
+            legs.append(self._evaluate_travel_leg(new_record, history[insert_idx]))
 
-            if time_delta_seconds >= 0.0:
-                distance_km = self.haversine_distance(
-                    last_record["lat"], last_record["lon"], lat, lon
-                )
+        for leg in legs:
+            if leg["impossible_travel"] and leg["flag"] is not None:
+                impossible_travel = True
+                flags.append(leg["flag"])
+                risk_components.append(leg["risk_score"])
 
-                hours = time_delta_seconds / 3600.0
-                if hours < 0.001:  # Sub-3.6 seconds
-                    if distance_km > 5.0:
-                        calculated_speed_kmh = round(distance_km / 0.001, 1)
-                        impossible_travel = True
-                        flags.append(
-                            f"IMPOSSIBLE_CONCURRENT_TRAVEL ({round(distance_km, 1)}km in {round(time_delta_seconds, 1)}s)"
-                        )
-                        risk_components.append(0.95)
-                else:
-                    calculated_speed_kmh = round(distance_km / hours, 1)
-                    if calculated_speed_kmh > self.max_plausible_speed_kmh:
-                        impossible_travel = True
-                        flags.append(
-                            f"IMPOSSIBLE_TRAVEL_SPEED ({calculated_speed_kmh} km/h > {self.max_plausible_speed_kmh} km/h)"
-                        )
-                        excess_ratio = (
-                            calculated_speed_kmh / self.max_plausible_speed_kmh
-                        )
-                        risk_score_speed = min(0.90, 0.50 + (excess_ratio - 1.0) * 0.15)
-                        risk_components.append(round(risk_score_speed, 3))
+        if legs:
+            primary_leg = max(
+                legs, key=lambda leg: (leg["risk_score"], leg["calculated_speed_kmh"])
+            )
+            calculated_speed_kmh = primary_leg["calculated_speed_kmh"]
+            distance_km = primary_leg["distance_km"]
+            time_delta_seconds = primary_leg["time_delta_seconds"]
 
-        # Store location update
-        if user_id not in self.location_history:
-            self.location_history[user_id] = []
-        self.location_history[user_id].append(
-            {
-                "lat": lat,
-                "lon": lon,
-                "timestamp": now,
-            }
-        )
-        if len(self.location_history[user_id]) > 20:
-            self.location_history[user_id] = self.location_history[user_id][-20:]
+        # Store location update in chronological order, keeping the 20 most recent
+        history.insert(insert_idx, new_record)
+        if len(history) > 20:
+            del history[:-20]
 
         # 2. Device Fingerprint Churn Check
         device_churn = False
@@ -706,20 +737,43 @@ class BehavioralRiskDecayEngine:
                 "clean_events_since": 0,
             }
         else:
-            current_decayed = self.calculate_decayed_risk(entity_id, now)[
-                "decayed_risk_score"
-            ]
-            self.profiles[entity_id] = {
-                "peak_risk": max(score, current_decayed),
-                "last_infraction_ts": now,
-                "clean_events_since": 0,
-            }
+            profile = self.profiles[entity_id]
+            if now < profile["last_infraction_ts"]:
+                # Late infraction: decay it forward to last_infraction_ts without
+                # rewinding the anchor timestamp or erasing subsequent clean events.
+                elapsed_days = (profile["last_infraction_ts"] - now) / 86400.0
+                decay_factor = 0.5 ** (
+                    elapsed_days / max(0.001, self.default_half_life_days)
+                )
+                excess_risk = max(0.0, score - self.residual_risk_floor)
+                floor_limit = (
+                    self.residual_risk_floor
+                    if score >= self.residual_risk_floor
+                    else 0.0
+                )
+                decayed_late = min(
+                    score,
+                    max(
+                        floor_limit,
+                        self.residual_risk_floor + excess_risk * decay_factor,
+                    ),
+                )
+                profile["peak_risk"] = max(profile["peak_risk"], decayed_late)
+            else:
+                current_decayed = self.calculate_decayed_risk(entity_id, now)[
+                    "decayed_risk_score"
+                ]
+                self.profiles[entity_id] = {
+                    "peak_risk": max(score, current_decayed),
+                    "last_infraction_ts": now,
+                    "clean_events_since": 0,
+                }
 
         return {
             "entity_id": entity_id,
             "recorded_risk": score,
             "timestamp": now,
-            "clean_events_since": 0,
+            "clean_events_since": self.profiles[entity_id]["clean_events_since"],
         }
 
     def record_clean_event(
