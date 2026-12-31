@@ -262,15 +262,22 @@ class TransactionVelocityTracker:
         now = timestamp if timestamp is not None else time.time()
         cutoff = now - self.window_seconds
 
-        if entity_id not in self.history:
-            self.history[entity_id] = []
+        history = self.history.setdefault(entity_id, [])
+        bisect.insort(history, now)
 
-        # Evict timestamps outside the window
-        valid_ts = [t for t in self.history[entity_id] if t >= cutoff]
-        valid_ts.append(now)
-        self.history[entity_id] = valid_ts
+        # Evaluate only events in [now - window_seconds, now] so future events
+        # already recorded do not inflate the count for a late arrival.
+        left = bisect.bisect_left(history, cutoff)
+        right = bisect.bisect_right(history, now)
+        window_count = right - left
 
-        window_count = len(valid_ts)
+        # Keep only events within the trailing window of the latest event seen
+        # so late arrivals do not evict newer events or leave stale entries.
+        latest_cutoff = history[-1] - self.window_seconds
+        first_valid = bisect.bisect_left(history, latest_cutoff)
+        if first_valid > 0:
+            del history[:first_valid]
+
         rate_per_min = round((window_count / (self.window_seconds / 60.0)), 2)
 
         # Multiplier scales progressively once burst threshold is reached
@@ -651,17 +658,22 @@ class DeviceGeoAnomalyDetector:
         device_churn = False
         distinct_devices = 0
         if device_fingerprint:
-            if user_id not in self.device_history:
-                self.device_history[user_id] = []
+            dev_history = self.device_history.setdefault(user_id, [])
+            dev_insert = bisect.bisect_right([ts for _, ts in dev_history], now)
+            dev_history.insert(dev_insert, (device_fingerprint, now))
 
+            # Evaluate only devices observed in [now - window, now] so future
+            # records do not trigger false-positive churn on a late arrival.
             cutoff = now - self.device_churn_window_seconds
-            self.device_history[user_id] = [
-                (dev, ts) for dev, ts in self.device_history[user_id] if ts >= cutoff
-            ]
-            self.device_history[user_id].append((device_fingerprint, now))
-
-            unique_devs = {dev for dev, _ in self.device_history[user_id]}
+            unique_devs = {dev for dev, ts in dev_history if cutoff <= ts <= now}
             distinct_devices = len(unique_devs)
+
+            # Prune devices older than the trailing window of the latest event.
+            latest_cutoff = dev_history[-1][1] - self.device_churn_window_seconds
+            dev_history[:] = [
+                (dev, ts) for dev, ts in dev_history if ts >= latest_cutoff
+            ]
+
             if distinct_devices > self.max_allowed_devices_in_window:
                 device_churn = True
                 flags.append(

@@ -232,3 +232,80 @@ def test_out_of_order_older_event_does_not_evict_newest_when_capped():
     assert len(timestamps) == 20
     assert timestamps[0] == 100.0
     assert timestamps[-1] == 2000.0
+
+
+def test_out_of_order_device_churn_excludes_future_devices():
+    detector = DeviceGeoAnomalyDetector(
+        device_churn_window_seconds=86400.0,
+        max_allowed_devices_in_window=3,
+    )
+    user = "user_dev_ooo"
+    for i in range(3):
+        detector.record_and_evaluate(
+            user_id=user,
+            lat=40.0,
+            lon=-74.0,
+            timestamp=100_000.0 + (i * 100.0),
+            device_fingerprint=f"dev_{i}",
+        )
+
+    # Late event within the 24h trailing window of t=100_200 must not count future devices
+    late = detector.record_and_evaluate(
+        user_id=user,
+        lat=40.0,
+        lon=-74.0,
+        timestamp=50_000.0,
+        device_fingerprint="dev_late",
+    )
+    assert late["distinct_devices_count"] == 1
+    assert late["device_churn_detected"] is False
+    assert not any("HIGH_DEVICE_CHURN" in flag for flag in late["anomaly_flags"])
+    assert [ts for _, ts in detector.device_history[user]] == [
+        50_000.0,
+        100_000.0,
+        100_100.0,
+        100_200.0,
+    ]
+
+    # Subsequent event at t=100_300 sees all 4 distinct devices in its trailing 24h window
+    follow_up = detector.record_and_evaluate(
+        user_id=user,
+        lat=40.0,
+        lon=-74.0,
+        timestamp=100_300.0,
+        device_fingerprint="dev_0",
+    )
+    assert follow_up["distinct_devices_count"] == 4
+    assert follow_up["device_churn_detected"] is True
+    assert any("HIGH_DEVICE_CHURN" in flag for flag in follow_up["anomaly_flags"])
+
+
+def test_out_of_order_very_old_device_pruned_without_evicting_newest():
+    detector = DeviceGeoAnomalyDetector(
+        device_churn_window_seconds=86400.0,
+        max_allowed_devices_in_window=3,
+    )
+    user = "user_dev_old"
+    for i in range(3):
+        detector.record_and_evaluate(
+            user_id=user,
+            lat=40.0,
+            lon=-74.0,
+            timestamp=200_000.0 + (i * 100.0),
+            device_fingerprint=f"dev_{i}",
+        )
+
+    very_old = detector.record_and_evaluate(
+        user_id=user,
+        lat=40.0,
+        lon=-74.0,
+        timestamp=1_000.0,
+        device_fingerprint="dev_old",
+    )
+    assert very_old["distinct_devices_count"] == 1
+    assert very_old["device_churn_detected"] is False
+    assert [ts for _, ts in detector.device_history[user]] == [
+        200_000.0,
+        200_100.0,
+        200_200.0,
+    ]

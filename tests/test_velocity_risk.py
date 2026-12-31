@@ -55,3 +55,41 @@ def test_compute_adjusted_risk():
     assert adj["adjusted_risk_score"] > 0.60
     assert adj["velocity_multiplier"] > 1.0
     assert adj["burst_flagged"]
+
+
+def test_out_of_order_late_event_excludes_future_events():
+    tracker = TransactionVelocityTracker(window_seconds=300.0, burst_threshold=3)
+    tracker.record_event("user_ooo", timestamp=1000.0)
+    tracker.record_event("user_ooo", timestamp=1010.0)
+    tracker.record_event("user_ooo", timestamp=1020.0)
+
+    # Late event far before the burst must not count future events (1000..1020)
+    late = tracker.record_event("user_ooo", timestamp=500.0)
+    assert late["window_count"] == 1
+    assert late["burst_flagged"] is False
+    assert late["velocity_multiplier"] == 1.0
+
+    # Newer events must remain preserved and pruned relative to latest timestamp
+    assert tracker.history["user_ooo"] == [1000.0, 1010.0, 1020.0]
+
+    follow_up = tracker.record_event("user_ooo", timestamp=1030.0)
+    assert follow_up["window_count"] == 4
+    assert follow_up["burst_flagged"] is True
+    assert follow_up["velocity_multiplier"] > 1.0
+
+
+def test_out_of_order_event_within_window_keeps_chronology():
+    tracker = TransactionVelocityTracker(window_seconds=300.0, burst_threshold=3)
+    tracker.record_event("user_mid", timestamp=1000.0)
+    tracker.record_event("user_mid", timestamp=1010.0)
+    tracker.record_event("user_mid", timestamp=1020.0)
+
+    # Arrives within the latest 300s window, but before t=1000
+    mid = tracker.record_event("user_mid", timestamp=990.0)
+    assert mid["window_count"] == 1
+    assert mid["burst_flagged"] is False
+    assert tracker.history["user_mid"] == [990.0, 1000.0, 1010.0, 1020.0]
+
+    follow_up = tracker.record_event("user_mid", timestamp=1030.0)
+    assert follow_up["window_count"] == 5
+    assert follow_up["burst_flagged"] is True
